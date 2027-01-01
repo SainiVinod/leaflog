@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f5c45">
+<title>Leaflog</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<style>
+:root{color-scheme:light;--bg:#eef3ee;--card:#fff;--ink:#14261e;--mute:#5b6f64;--leaf:#1f5c45;--on:#fff;--water:#2b7fb8;--dry:#b4542d;--line:#cbd8cf}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1a15;--card:#182720;--ink:#e6efe9;--mute:#9db1a6;--leaf:#7fc8a0;--on:#0f1a15;--water:#6db8e8;--dry:#e8906a;--line:#2d4238}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 80px}
+main{max-width:560px;margin:auto;padding:16px}
+h1{font:600 1.7rem Georgia,serif;margin:0 0 12px}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border-radius:14px;padding:12px;margin:10px 0}
+input,select,textarea,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--card);max-width:100%}
+input:not([type=checkbox]):not([type=file]),select,textarea{width:100%;margin:4px 0}
+button{cursor:pointer}button.main{background:var(--leaf);color:var(--on);border-color:var(--leaf)}
+video,img{width:100%;border-radius:12px}
+.plant img{width:72px;height:72px;object-fit:cover;float:left;margin-right:12px}
+.bar{clear:both;height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:var(--water)}
+.due .bar i{background:var(--dry)}.due b{color:var(--dry)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.out{white-space:pre-wrap;overflow-wrap:anywhere}
+small{color:var(--mute)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;padding:14px 4px}
+nav button.on{color:var(--leaf);font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<section id="plants" class="on">
+  <h1>My plants</h1>
+  <button onclick="notify()">Turn on reminders</button>
+  <div id="list"></div>
+</section>
+
+<section id="scan">
+  <h1>Check a plant</h1>
+  <video id="video" autoplay playsinline muted hidden></video>
+  <img id="shot" alt="Captured plant" hidden>
+  <div class="row">
+    <button onclick="startCam()">Open camera</button>
+    <button class="main" onclick="snap()">Take photo</button>
+    <input type="file" accept="image/*" capture="environment" onchange="pick(this)">
+  </div>
+  <button class="main" onclick="diagnose(this)">Identify and check health</button>
+  <div id="report" class="card out">Take a photo, then check its health.</div>
+  <div class="card">
+    <select id="target" aria-label="Save to"></select>
+    <input id="note" placeholder="Status note, e.g. two new leaves">
+    <input id="pname" placeholder="Plant name">
+    <input id="pdays" type="number" min="1" value="3" aria-label="Water every how many days">
+    <small>Water every this many days</small><br>
+    <button class="main" onclick="savePlant()">Save plant or status</button>
+  </div>
+</section>
+
+<section id="todo">
+  <h1>To-do</h1>
+  <div class="card">
+    <input id="task" placeholder="Repot the money plant">
+    <input id="due" type="date" aria-label="Due date">
+    <button class="main" onclick="addTask()">Add task</button>
+  </div>
+  <div id="tasks"></div>
+</section>
+
+<section id="ask">
+  <h1>Ask and search</h1>
+  <textarea id="q" rows="3" placeholder="Why are my tulsi leaves turning yellow?"></textarea>
+  <button class="main" onclick="search(this)">Search</button>
+  <div id="answer" class="card out">Answers use live web search.</div>
+</section>
+
+<section id="settings">
+  <h1>Settings</h1>
+  <div class="card">
+    <label>AI provider<select id="prov" onchange="loadCfg()">
+      <option value="claude">Claude</option><option value="gemini">Gemini</option><option value="openai">ChatGPT (OpenAI)</option></select></label>
+    <label>API key<input id="key" type="password" autocomplete="off"></label>
+    <label>Model<input id="model"></label>
+    <button class="main" onclick="saveCfg()">Save settings</button>
+    <p><small>The key stays in this browser. Use a key with a spending limit, and don't share this setup publicly.</small></p>
+  </div>
+</section>
+</main>
+<nav></nav>
+
+<script>
+const $=id=>document.getElementById(id), DAY=864e5;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+let plants=load('plants',[]), tasks=load('tasks',[]), photo='', report='';
+let cfg=load('cfg',{prov:'claude',keys:{},models:{}});
+const DEFAULTS={claude:'claude-sonnet-5-6',gemini:'gemini-flash-latest',openai:'gpt-6-luna'};
+
+function save(){
+  try{localStorage.setItem('plants',JSON.stringify(plants));localStorage.setItem('tasks',JSON.stringify(tasks));localStorage.setItem('cfg',JSON.stringify(cfg))}
+  catch{alert('Storage is full. Delete a plant to free space.')}
+}
+
+// Navigation
+const tabs={plants:'Plants',scan:'Camera',todo:'To-do',ask:'Ask',settings:'Settings'};
+for(const [id,label] of Object.entries(tabs)){
+  const b=document.createElement('button');b.textContent=label;b.className=id==='plants'?'on':'';
+  b.onclick=()=>{document.querySelectorAll('section,nav button').forEach(e=>e.classList.remove('on'));$(id).classList.add('on');b.classList.add('on');if(id!=='scan')stopCam();render()};
+  document.querySelector('nav').append(b);
+}
+
+// Camera
+async function startCam(){
+  try{$('video').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});$('video').hidden=false;$('shot').hidden=true}
+  catch{alert('Camera unavailable. Allow access (HTTPS or localhost), or choose a file.')}
+}
+function stopCam(){$('video').srcObject?.getTracks().forEach(t=>t.stop());$('video').srcObject=null;$('video').hidden=true}
+function keep(src,w,h){
+  const c=document.createElement('canvas'),s=Math.min(1,600/Math.max(w,h));
+  c.width=w*s;c.height=h*s;c.getContext('2d').drawImage(src,0,0,c.width,c.height);
+  photo=c.toDataURL('image/jpeg',.6);report='';$('report').textContent='Photo ready.';
+  $('shot').src=photo;$('shot').hidden=false;
+}
+function snap(){const v=$('video');if(!v.videoWidth)return alert('Open the camera first.');keep(v,v.videoWidth,v.videoHeight);stopCam()}
+function pick(el){const f=el.files[0];if(!f)return;const i=new Image();i.onload=()=>{keep(i,i.width,i.height);URL.revokeObjectURL(i.src)};i.src=URL.createObjectURL(f)}
+
+// AI providers
+async function post(url,headers,body){
+  const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error?.message||'Request failed ('+r.status+')');
+  return d;
+}
+async function ai(prompt,image,web){
+  const p=cfg.prov,key=cfg.keys[p],model=cfg.models[p]||DEFAULTS[p];
+  if(!key)throw new Error('Add your API key in Settings.');
+  const b64=image?.split(',')[1];let text='',links=[];
+  if(p==='claude'){
+    const content=[{type:'text',text:prompt}];
+    if(b64)content.unshift({type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}});
+    const d=await post('https://api.anthropic.com/v1/messages',
+      {'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+      {model,max_tokens:2000,messages:[{role:'user',content}],...(web&&{tools:[{type:'web_search_20250305',name:'web_search',max_uses:3}]})});
+    for(const c of d.content)if(c.type==='text'){text+=c.text;c.citations?.forEach(x=>links.push(x.url))}
+  }else if(p==='gemini'){
+    const parts=[{text:prompt}];
+    if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
+    const d=await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {'x-goog-api-key':key},{contents:[{parts}],...(web&&{tools:[{google_search:{}}]})});
+    const c=d.candidates?.[0];
+    text=c?.content?.parts?.map(x=>x.text||'').join('')||'';
+    c?.groundingMetadata?.groundingChunks?.forEach(x=>x.web&&links.push(x.web.uri));
+  }else{
+    const content=[{type:'input_text',text:prompt}];
+    if(image)content.push({type:'input_image',image_url:image});
+    const d=await post('https://api.openai.com/v1/responses',{authorization:'Bearer '+key},
+      {model,input:[{role:'user',content}],...(web&&{tools:[{type:'web_search'}]})});
+    for(const o of d.output||[])for(const c of o.content||[])if(c.type==='output_text'){text+=c.text;c.annotations?.forEach(a=>a.url&&links.push(a.url))}
+  }
+  return {text:text||'No answer returned. Try again.',links:[...new Set(links)]};
+}
+async function run(btn,out,fn){
+  btn.disabled=true;out.textContent='Working…';
+  try{const r=await fn();out.textContent=r.text;
+    r.links.filter(u=>u.startsWith('https://')).forEach((u,i)=>{const a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener';a.textContent=`\nSource ${i+1}`;out.append(a)});
+    return r}
+  catch(e){out.textContent=e.message}
+  finally{btn.disabled=false}
+}
+async function diagnose(btn){
+  if(!photo)return alert('Take or choose a photo first.');
+  const shot=photo, target=$('target').value, p=plants.find(x=>x.id==target);
+  const before=p?.history.find(h=>h.report)?.report;
+  const prompt=`Look at this plant photo. Reply in plain text, under 150 words. Start with exactly these two lines:
+Name: <common name, or Unknown>
+Water days: <whole number>
+Then give: confidence, health status, visible problems, light and fertiliser needs, whether it is toxic to pets or children, and one next step. Say when you are unsure.`
+    +(p?` This plant is saved as ${p.name}.`:'')+(before?` Say what changed since this earlier check: ${before}`:'');
+  const r=await run(btn,$('report'),()=>ai(prompt,shot));
+  if(!r||shot!==photo||target!==$('target').value)return;
+  report=r.text;
+  if(p)return;
+  const name=r.text.match(/^Name:\s*(.+)$/m)?.[1].trim(), days=r.text.match(/^Water days:\s*(\d+)/m)?.[1];
+  if(name&&name!=='Unknown'&&!$('pname').value)$('pname').value=name;
+  if(days)$('pdays').value=days;
+}
+function search(btn){const q=$('q').value.trim();if(q)run(btn,$('answer'),()=>ai('Answer briefly, in plain text, this plant care question: '+q,null,true))}
+
+// Plants
+function savePlant(){
+  const id=$('target').value, days=Math.max(1,parseInt($('pdays').value)||3);
+  let p=plants.find(x=>x.id==id);
+  if(!p){if(!$('pname').value.trim())return alert('Enter a plant name.');p={id:Date.now(),last:Date.now(),history:[]};plants.push(p)}
+  p.name=$('pname').value.trim()||p.name;p.days=days;
+  const note=$('note').value.trim();
+  if(photo)p.photo=photo;
+  if(photo||note)p.history=[{at:Date.now(),report,note,photo},...p.history].slice(0,10);
+  save();photo=report='';$('shot').hidden=true;$('pname').value='';$('note').value='';$('report').textContent='Saved.';render();
+}
+$('target').onchange=e=>{const p=plants.find(x=>x.id==e.target.value);$('pname').value=p?.name||'';$('pdays').value=p?.days||3};
+const nextDue=p=>p.last+p.days*DAY;
+function addStatus(id){render();$('target').value=id;$('target').onchange({target:$('target')});document.querySelectorAll('nav button')[1].click()}
+function water(id){const p=plants.find(x=>x.id===id);p.last=Date.now();save();render()}
+function removePlant(id){if(confirm('Delete this plant?')){plants=plants.filter(x=>x.id!==id);save();render()}}
+function calendar(id){
+  const p=plants.find(x=>x.id===id),stamp=t=>new Date(t).toISOString().replace(/[-:]|\.\d+/g,'');
+  const ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Leaflog//EN','BEGIN:VEVENT',`UID:${p.id}@leaflog`,`DTSTAMP:${stamp(Date.now())}`,`DTSTART:${stamp(Math.max(nextDue(p),Date.now()+36e5))}`,'DURATION:PT15M',`RRULE:FREQ=DAILY;INTERVAL=${p.days}`,`SUMMARY:Water ${p.name.replace(/[\\,;]/g,'\\$&')}`,'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:Water plant','TRIGGER:PT0M','END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='water.ics';a.click();
+}
+
+// To-do
+function addTask(){const t=$('task').value.trim();if(!t)return;tasks.push({id:Date.now(),t,due:$('due').value,done:false});$('task').value='';save();render()}
+function toggle(id){const t=tasks.find(x=>x.id===id);t.done=!t.done;save();render()}
+function removeTask(id){tasks=tasks.filter(x=>x.id!==id);save();render()}
+
+function render(){
+  $('list').innerHTML=plants.map(p=>{
+    const left=nextDue(p)-Date.now(),pct=Math.max(4,Math.min(100,left/(p.days*DAY)*100));
+    return `<div class="card plant ${left<=0?'due':''}">
+      ${p.photo?`<img src="${p.photo}" alt="">`:''}<strong>${esc(p.name)}</strong><br>
+      <b>${left<=0?'Needs water now':'Water in '+Math.ceil(left/DAY)+' day(s)'}</b>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="row"><button class="main" onclick="water(${p.id})">Watered</button><button onclick="addStatus(${p.id})">Add status</button><button onclick="calendar(${p.id})">Add to calendar</button><button onclick="removePlant(${p.id})">Delete</button></div>
+      ${p.history.length?`<details><summary>Status log</summary>${p.history.map(h=>`<div><small>${new Date(h.at).toLocaleDateString()}</small>${h.photo?`<br><img src="${h.photo}" alt="">`:''}<p class="out">${esc([h.note,h.report].filter(Boolean).join('\n'))}</p></div>`).join('')}</details>`:''}
+    </div>`}).join('')||'<p>No plants yet. Open Camera to add your first one.</p>';
+  const sel=$('target').value;
+  $('target').innerHTML='<option value="">New plant</option>'+plants.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  $('target').value=plants.some(p=>p.id==sel)?sel:'';
+  $('tasks').innerHTML=tasks.map(t=>`<div class="card row"><input type="checkbox" ${t.done?'checked':''} onchange="toggle(${t.id})" aria-label="Done"><span style="flex:1;${t.done?'text-decoration:line-through':''}">${esc(t.t)} <small>${esc(t.due)}</small></span><button onclick="removeTask(${t.id})">Delete</button></div>`).join('')||'<p>No tasks yet.</p>';
+}
+
+// Reminders (while the app is running)
+async function notify(){
+  if(!('Notification'in window))return alert('Notifications are not supported here. Use Add to calendar.');
+  if(await Notification.requestPermission()==='granted'){check();alert('Reminders are on while the app is running. For reliable alerts, use Add to calendar.')}
+}
+async function check(){
+  render();
+  if(!('Notification'in window)||Notification.permission!=='granted')return;
+  const reg=await navigator.serviceWorker?.getRegistration();if(!reg)return;
+  for(const p of plants)if(nextDue(p)<=Date.now()&&p.told!==p.last){p.told=p.last;save();reg.showNotification('Water '+p.name,{icon:'icon.svg',tag:'p'+p.id})}
+}
+
+// Settings
+function loadCfg(){const p=$('prov').value;$('key').value=cfg.keys[p]||'';$('model').value=cfg.models[p]||DEFAULTS[p]}
+function saveCfg(){const p=cfg.prov=$('prov').value;cfg.keys[p]=$('key').value.trim();cfg.models[p]=$('model').value.trim();save();alert('Settings saved.')}
+
+$('prov').value=cfg.prov;loadCfg();render();
+navigator.serviceWorker?.register('sw.js').then(check);
+setInterval(check,60000);
+</script>
+</body>
+</html>
